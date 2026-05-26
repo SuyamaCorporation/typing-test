@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>60秒タイピング測定</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .word-pending { color: #6b7280; }
+  .word-current { background: #84cc16; color: #1a2e05; border-radius: 4px; padding: 0 4px; }
+  .word-correct { color: #16a34a; }
+  .word-wrong { color: #dc2626; text-decoration: line-through; }
+  @keyframes confetti-fall {
+    0% { transform: translateY(-20vh) rotate(0deg); opacity: 1; }
+    100% { transform: translateY(120vh) rotate(720deg); opacity: 0; }
+  }
+  .confetti {
+    position: fixed; top: 0; width: 10px; height: 10px;
+    animation: confetti-fall 2.5s ease-in forwards;
+    z-index: 50; pointer-events: none;
+  }
+  @keyframes pulse-ring {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.05); }
+  }
+  .pulse { animation: pulse-ring 1s ease-in-out infinite; }
+</style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-lime-50 to-emerald-100 py-6 px-4">
+<main class="max-w-3xl mx-auto">
+  <header class="mb-6 text-center">
+    <h1 class="text-3xl font-bold text-emerald-800">⌨️ 60秒タイピング測定</h1>
+    <p class="text-sm text-emerald-700 mt-1">表示単語を打って WPM/精度を測る。達成時はコンフェッティ</p>
+  </header>
+
+  <section id="statBar" class="grid grid-cols-4 gap-3 mb-4">
+    <div class="bg-white rounded-xl shadow p-3 text-center">
+      <div class="text-xs text-gray-500">残り時間</div>
+      <div id="timeLeft" class="text-2xl font-bold text-emerald-700 mono">60</div>
+    </div>
+    <div class="bg-white rounded-xl shadow p-3 text-center">
+      <div class="text-xs text-gray-500">WPM</div>
+      <div id="wpm" class="text-2xl font-bold text-lime-700 mono">0</div>
+    </div>
+    <div class="bg-white rounded-xl shadow p-3 text-center">
+      <div class="text-xs text-gray-500">精度</div>
+      <div id="acc" class="text-2xl font-bold text-emerald-700 mono">100%</div>
+    </div>
+    <div class="bg-white rounded-xl shadow p-3 text-center">
+      <div class="text-xs text-gray-500">入力単語</div>
+      <div id="cnt" class="text-2xl font-bold text-gray-700 mono">0</div>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-2xl shadow-lg p-5 mb-4">
+    <div id="textArea" class="mono text-xl leading-relaxed text-gray-700 min-h-[7rem] mb-4" aria-live="polite" aria-label="入力対象テキスト"></div>
+    <input id="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+      class="w-full border-2 border-emerald-300 rounded-lg px-4 py-3 text-xl mono focus:outline-none focus:border-emerald-500"
+      placeholder="ここにフォーカスして打鍵開始" aria-label="入力欄" />
+    <div class="flex gap-2 mt-3">
+      <button id="btnRestart" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 font-bold" aria-label="リスタート">🔄 リスタート</button>
+      <button id="btnShare" class="px-4 py-2 bg-lime-400 text-emerald-900 rounded-lg hover:bg-lime-500 font-bold" aria-label="結果をコピー">📋 結果コピー</button>
+    </div>
+  </section>
+
+  <section class="bg-white rounded-2xl shadow p-5">
+    <h2 class="font-bold text-emerald-800 mb-2">📊 履歴 (直近10件)</h2>
+    <ol id="historyList" class="text-sm text-gray-700 space-y-1"></ol>
+    <p id="historyEmpty" class="text-xs text-gray-400">まだ記録なし</p>
+  </section>
+
+  <footer class="text-center text-xs text-gray-400 mt-6">データは localStorage に保存されます</footer>
+</main>
+
+<script>
+const KEY = 'typing-test:history';
+const WORDS = [
+  "the","quick","brown","fox","jumps","over","lazy","dog","keyboard","focus",
+  "speed","accuracy","practice","makes","perfect","challenge","yourself","every","day","matters",
+  "code","build","ship","learn","grow","ideas","matter","hands","craft","care",
+  "morning","coffee","silent","thunder","ocean","mountain","forest","river","valley","desert",
+  "simple","clean","fast","light","robust","clear","calm","sharp","strong","brave"
+];
+const DURATION = 60;
+let pool = [];
+let idx = 0;
+let typedCount = 0;
+let correctCount = 0;
+let startedAt = null;
+let timerId = null;
+let finished = false;
+
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function buildPool() {
+  pool = [];
+  while (pool.length < 80) pool = pool.concat(shuffle(WORDS));
+  pool = pool.slice(0, 80);
+  idx = 0; typedCount = 0; correctCount = 0; finished = false;
+}
+function renderText() {
+  const area = document.getElementById('textArea');
+  const slice = pool.slice(idx, idx + 12);
+  area.innerHTML = slice.map((w, i) => {
+    const cls = i === 0 ? 'word-current' : 'word-pending';
+    return `<span class="${cls}">${w}</span>`;
+  }).join(' ');
+}
+function updateStats() {
+  const elapsed = startedAt ? Math.max((Date.now() - startedAt) / 1000, 0.1) : 0.1;
+  const remain = Math.max(0, DURATION - Math.floor(elapsed));
+  document.getElementById('timeLeft').textContent = remain;
+  const wpm = Math.round(correctCount / (elapsed / 60));
+  document.getElementById('wpm').textContent = isFinite(wpm) ? wpm : 0;
+  const acc = typedCount === 0 ? 100 : Math.round((correctCount / typedCount) * 100);
+  document.getElementById('acc').textContent = acc + '%';
+  document.getElementById('cnt').textContent = typedCount;
+  if (remain <= 0 && !finished) finish();
+}
+function finish() {
+  finished = true;
+  clearInterval(timerId);
+  document.getElementById('input').disabled = true;
+  const elapsed = (Date.now() - startedAt) / 1000;
+  const wpm = Math.round(correctCount / (elapsed / 60));
+  const acc = typedCount === 0 ? 0 : Math.round((correctCount / typedCount) * 100);
+  saveHistory({ wpm, acc, words: correctCount, at: new Date().toISOString() });
+  renderHistory();
+  if (wpm >= 20) showConfetti();
+}
+function showConfetti() {
+  const colors = ['#84cc16','#16a34a','#65a30d','#f59e0b','#fbbf24','#ec4899'];
+  for (let i = 0; i < 60; i++) {
+    const c = document.createElement('div');
+    c.className = 'confetti';
+    c.style.left = Math.random() * 100 + 'vw';
+    c.style.background = colors[i % colors.length];
+    c.style.animationDelay = (Math.random() * 0.6) + 's';
+    document.body.appendChild(c);
+    setTimeout(() => c.remove(), 3500);
+  }
+}
+function saveHistory(entry) {
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  arr.unshift(entry);
+  arr.splice(10);
+  localStorage.setItem(KEY, JSON.stringify(arr));
+}
+function renderHistory() {
+  const arr = JSON.parse(localStorage.getItem(KEY) || '[]');
+  const list = document.getElementById('historyList');
+  const empty = document.getElementById('historyEmpty');
+  list.innerHTML = '';
+  if (arr.length === 0) { empty.style.display = ''; return; }
+  empty.style.display = 'none';
+  arr.forEach(e => {
+    const d = new Date(e.at);
+    const li = document.createElement('li');
+    li.textContent = `${d.toLocaleString()}  WPM ${e.wpm}  精度 ${e.acc}%  単語 ${e.words}`;
+    list.appendChild(li);
+  });
+}
+document.getElementById('input').addEventListener('input', (e) => {
+  if (finished) return;
+  if (!startedAt) {
+    startedAt = Date.now();
+    timerId = setInterval(updateStats, 200);
+  }
+  const v = e.target.value;
+  if (v.endsWith(' ')) {
+    const typed = v.trim();
+    const expect = pool[idx];
+    typedCount++;
+    if (typed === expect) correctCount++;
+    idx++;
+    e.target.value = '';
+    renderText();
+    updateStats();
+  }
+});
+document.getElementById('btnRestart').addEventListener('click', () => {
+  clearInterval(timerId);
+  startedAt = null;
+  document.getElementById('input').disabled = false;
+  document.getElementById('input').value = '';
+  document.getElementById('input').focus();
+  buildPool();
+  renderText();
+  updateStats();
+});
+document.getElementById('btnShare').addEventListener('click', () => {
+  const wpm = document.getElementById('wpm').textContent;
+  const acc = document.getElementById('acc').textContent;
+  const cnt = document.getElementById('cnt').textContent;
+  const txt = `60秒タイピング測定: WPM ${wpm} / 精度 ${acc} / 単語 ${cnt}`;
+  navigator.clipboard?.writeText(txt).then(
+    () => alert('結果をコピーしました'),
+    () => prompt('コピーできなかったので手動でどうぞ:', txt)
+  );
+});
+buildPool();
+renderText();
+renderHistory();
+document.getElementById('input').focus();
+</script>
+</body>
+</html>
